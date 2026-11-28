@@ -1,15 +1,3 @@
-"""
-EMA 5 / 13 / 20 cross scanner (Nifty 200, which already includes Nifty 100)
-Signal (daily candle):
-  - Today's candle is GREEN (close > open)
-  - EMA5 is above BOTH EMA13 and EMA20 today
-  - Yesterday EMA5 was NOT above both (so the cross happened today)
-Run at 3:00 PM IST on market days; sends the list to Telegram.
-
-Install:  pip install yfinance pandas requests
-Set env:  TG_TOKEN (from @BotFather), TG_CHAT_ID (your chat id)
-Cron:     0 15 * * 1-5  python3 /path/to/ema_scanner.py
-"""
 import io
 import os
 
@@ -19,7 +7,12 @@ import yfinance as yf
 
 TG_TOKEN = os.environ.get("TG_TOKEN", "")
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "")
-LIST_URL = "https://nsearchives.nseindia.com/content/indices/ind_nifty200list.csv"
+LIST_URL = "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv"
+
+MIN_PCT = 2.0
+MAX_PCT = 3.0
+VOL_MULT = 1.5
+RSI_MIN = 40
 
 
 def get_symbols():
@@ -31,19 +24,39 @@ def get_symbols():
 
 def check(df):
     df = df.dropna()
-    if len(df) < 40:
+    if len(df) < 60:
         return None
     c = df["Close"]
+    v = df["Volume"]
+
     e5 = c.ewm(span=5, adjust=False).mean()
     e13 = c.ewm(span=13, adjust=False).mean()
-    e20 = c.ewm(span=20, adjust=False).mean()
+    e26 = c.ewm(span=26, adjust=False).mean()
 
-    green = df["Close"].iloc[-1] > df["Open"].iloc[-1]
-    above_now = e5.iloc[-1] > e13.iloc[-1] and e5.iloc[-1] > e20.iloc[-1]
-    above_prev = e5.iloc[-2] > e13.iloc[-2] and e5.iloc[-2] > e20.iloc[-2]
+    macd = c.ewm(span=12, adjust=False).mean() - e26
 
-    if green and above_now and not above_prev:
-        return round(float(c.iloc[-1]), 2)
+    d = c.diff()
+    gain = d.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    loss = (-d.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rsi = 100 - 100 / (1 + gain / loss)
+
+    pct = (c.iloc[-1] / c.iloc[-2] - 1) * 100
+    green = c.iloc[-1] > df["Open"].iloc[-1]
+    above_now = e5.iloc[-1] > e13.iloc[-1] and e5.iloc[-1] > e26.iloc[-1]
+    above_prev = e5.iloc[-2] > e13.iloc[-2] and e5.iloc[-2] > e26.iloc[-2]
+    avg_vol = v.iloc[-21:-1].mean()
+    vol_ratio = v.iloc[-1] / avg_vol if avg_vol > 0 else 0
+
+    if (
+        MIN_PCT <= pct <= MAX_PCT
+        and green
+        and above_now
+        and not above_prev
+        and macd.iloc[-1] > 0
+        and rsi.iloc[-1] > RSI_MIN
+        and vol_ratio >= VOL_MULT
+    ):
+        return round(float(c.iloc[-1]), 2), round(float(pct), 2), round(float(vol_ratio), 1)
     return None
 
 
@@ -65,16 +78,17 @@ def main():
     hits = []
     for s in symbols:
         try:
-            price = check(data[s])
-            if price:
-                hits.append(f"{s.replace('.NS', '')}  ₹{price}")
+            res = check(data[s])
+            if res:
+                price, pct, vr = res
+                hits.append(f"{s.replace('.NS', '')}  ₹{price}  (+{pct}%, vol {vr}x)")
         except Exception:
             continue
 
     if hits:
-        msg = "EMA 5 cross (13 & 20) + green candle:\n\n" + "\n".join(hits)
+        msg = "Signal (Nifty 500):\n\n" + "\n".join(hits)
     else:
-        msg = "Aaj ek pan stock madhe signal nahi."
+        msg = "आज एकही स्टॉकमध्ये सिग्नल नाही."
     send_telegram(msg)
 
 
