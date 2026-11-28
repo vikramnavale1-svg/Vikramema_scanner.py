@@ -1,4 +1,6 @@
+import datetime
 import io
+import json
 import os
 
 import pandas as pd
@@ -13,12 +15,16 @@ MIN_PCT = 2.0
 MAX_PCT = 3.0
 VOL_MULT = 1.5
 RSI_MIN = 40
+NAMES = {}
+IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 
 
 def get_symbols():
     r = requests.get(LIST_URL, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
     r.raise_for_status()
     df = pd.read_csv(io.StringIO(r.text))
+    global NAMES
+    NAMES = {str(a).strip(): str(b).strip() for a, b in zip(df["Symbol"], df["Company Name"])}
     return [s.strip() + ".NS" for s in df["Symbol"]]
 
 
@@ -56,7 +62,10 @@ def check(df):
         and rsi.iloc[-1] > RSI_MIN
         and vol_ratio >= VOL_MULT
     ):
-        return round(float(c.iloc[-1]), 2), round(float(pct), 2), round(float(vol_ratio), 1)
+        return (
+            round(float(c.iloc[-1]), 2), round(float(pct), 2), round(float(vol_ratio), 1),
+            round(float(rsi.iloc[-1]), 1), round(float(macd.iloc[-1]), 2),
+        )
     return None
 
 
@@ -75,18 +84,37 @@ def main():
         group_by="ticker", auto_adjust=False,
         progress=False, threads=True,
     )
-    hits = []
+    stocks = []
     for s in symbols:
         try:
             res = check(data[s])
             if res:
-                price, pct, vr = res
-                hits.append(f"{s.replace('.NS', '')}  ₹{price}  (+{pct}%, vol {vr}x)")
+                price, pct, vr, rsi_v, macd_v = res
+                sym = s.replace(".NS", "")
+                stocks.append({
+                    "symbol": sym, "name": NAMES.get(sym, sym),
+                    "price": price, "pct": pct, "vol": vr,
+                    "rsi": rsi_v, "macd": macd_v,
+                })
         except Exception:
             continue
 
-    if hits:
-        msg = "Signal (Nifty 500):\n\n" + "\n".join(hits)
+    now = datetime.datetime.now(IST)
+    record = {"date": now.strftime("%Y-%m-%d"), "time": now.strftime("%H:%M"), "stocks": stocks}
+    try:
+        with open("signals.json", encoding="utf-8") as f:
+            history = json.load(f)
+    except Exception:
+        history = []
+    history = [h for h in history if h.get("date") != record["date"]]
+    history.append(record)
+    history = history[-60:]
+    with open("signals.json", "w", encoding="utf-8") as f:
+        json.dump(history, f, ensure_ascii=False, indent=1)
+
+    if stocks:
+        lines = [f"{x['symbol']}  ₹{x['price']}  (+{x['pct']}%, vol {x['vol']}x)" for x in stocks]
+        msg = "Signal (Nifty 500):\n\n" + "\n".join(lines)
     else:
         msg = "आज एकही स्टॉकमध्ये सिग्नल नाही."
     send_telegram(msg)
