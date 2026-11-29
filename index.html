@@ -1,4 +1,3 @@
-
 <!doctype html>
 <html lang="mr">
 <head>
@@ -18,4 +17,58 @@ h2{font-size:16px;margin:20px 0 8px;color:var(--muted);font-weight:600}
 .meta{color:var(--muted);font-size:13px;margin-top:2px}
 .pct{color:var(--up);font-weight:700;font-size:18px;text-align:right}
 .price{color:var(--text);font-size:14px;text-align:right}
-.empty{background:var(--card);border-rad
+.empty{background:var(--card);border-radius:14px;padding:16px;color:var(--muted)}
+details{background:var(--card);border-radius:14px;padding:12px 14px;margin-bottom:8px}
+summary{cursor:pointer;font-weight:600}
+.row{text-decoration:none;color:inherit;display:flex;justify-content:space-between;padding:6px 0;border-top:1px solid #1f4a3d;margin-top:6px;font-size:14px}
+.rules{color:var(--muted);font-size:13px;line-height:1.6;background:var(--card);border-radius:14px;padding:12px 14px}
+.note{color:var(--muted);font-size:12px;margin-top:18px}
+</style>
+</head>
+<body>
+<h1>सिग्नल स्कॅनर</h1>
+<div class="sub" id="sub">लोड होत आहे…</div>
+<h2>आजचे सिग्नल</h2>
+<div id="today"></div>
+<h2>मागचे दिवस</h2>
+<div id="hist"></div>
+<h2>अटी (Nifty 500)</h2>
+<div class="rules">आज २% ते ३% वाढ · हिरवी candle · EMA 5 ने 13 आणि 26 वर क्रॉस · MACD 0 च्या वर · RSI(14) 40 च्या वर · volume सरासरीच्या १.५ पट</div>
+<div class="note">हे फक्त अभ्यासाचं साधन आहे, खरेदी-विक्रीचा सल्ला नाही. निकाल रोज दुपारी ३ वाजता अपडेट होतो.</div>
+<script>
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function url(sym){return 'https://www.tradingview.com/chart/?symbol=NSE:'+encodeURIComponent(sym.replace(/[&-]/g,'_'))}
+function card(s){
+  var c=el('a','card');c.href=url(s.symbol);c.target='_blank';c.rel='noopener';var l=el('div'),r=el('div');
+  l.appendChild(el('div','sym',s.symbol));
+  if(s.name&&s.name!==s.symbol)l.appendChild(el('div','meta',s.name));
+  l.appendChild(el('div','meta','RSI '+s.rsi+' · MACD '+s.macd+' · volume '+s.vol+'x'));
+  l.appendChild(el('div','meta','चार्ट पाहा ›'));
+  r.appendChild(el('div','pct','+'+s.pct+'%'));
+  r.appendChild(el('div','price','₹'+s.price));
+  c.appendChild(l);c.appendChild(r);return c;
+}
+fetch('signals.json?'+Date.now()).then(function(r){return r.json()}).then(function(d){
+  var today=document.getElementById('today'),hist=document.getElementById('hist'),sub=document.getElementById('sub');
+  if(!d.length){sub.textContent='अजून डेटा नाही';today.appendChild(el('div','empty','स्कॅनर एकदा चालल्यावर इथे यादी दिसेल.'));return;}
+  var last=d[d.length-1];
+  sub.textContent='शेवटचं अपडेट: '+last.date+' '+last.time;
+  if(last.stocks.length){last.stocks.forEach(function(s){today.appendChild(card(s))})}
+  else{today.appendChild(el('div','empty','आज एकही स्टॉकमध्ये सिग्नल नाही.'))}
+  var older=d.slice(0,-1).reverse();
+  if(!older.length){hist.appendChild(el('div','empty','अजून जुने दिवस नाहीत.'))}
+  older.forEach(function(day){
+    var dt=el('details'),sm=el('summary',null,day.date+' — '+day.stocks.length+' स्टॉक');
+    dt.appendChild(sm);
+    day.stocks.forEach(function(s){
+      var row=el('a','row');row.href=url(s.symbol);row.target='_blank';row.rel='noopener';row.appendChild(el('span',null,s.symbol));row.appendChild(el('span',null,'₹'+s.price+'  +'+s.pct+'%'));dt.appendChild(row);
+    });
+    hist.appendChild(dt);
+  });
+}).catch(function(){
+  document.getElementById('sub').textContent='डेटा सापडला नाही';
+  document.getElementById('today').appendChild(el('div','empty','signals.json अजून बनलेली नाही. GitHub वर स्कॅनर एकदा चालवा.'));
+});
+</script>
+</body>
+</html>
