@@ -13,5 +13,20 @@
   "date": "2026-12-01",
   "time": "17:11",
   "stocks": []
+ },
+ {
+  "date": "2026-12-02",
+  "time": "17:14",
+  "stocks": [
+   {
+    "symbol": "CUB",
+    "name": "City Union Bank Ltd.",
+    "price": 236.7,
+    "pct": 2.91,
+    "vol": 1.5,
+    "rsi": 54.8,
+    "macd": 3.27
+   }
+  ]
  }
 ]
