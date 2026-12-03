@@ -28,5 +28,20 @@
     "macd": 3.27
    }
   ]
+ },
+ {
+  "date": "2026-12-03",
+  "time": "17:20",
+  "stocks": [
+   {
+    "symbol": "DRREDDY",
+    "name": "Dr. Reddy's Laboratories Ltd.",
+    "price": 1405.0,
+    "pct": 2.87,
+    "vol": 1.5,
+    "rsi": 63.8,
+    "macd": 22.8
+   }
+  ]
  }
 ]
