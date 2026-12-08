@@ -53,5 +53,20 @@
   "date": "2026-12-07",
   "time": "16:14",
   "stocks": []
+ },
+ {
+  "date": "2026-12-08",
+  "time": "16:00",
+  "stocks": [
+   {
+    "symbol": "GRAVITA",
+    "name": "Gravita India Ltd.",
+    "price": 1487.3,
+    "pct": 2.63,
+    "vol": 2.1,
+    "rsi": 52.1,
+    "macd": 1.56
+   }
+  ]
  }
 ]
