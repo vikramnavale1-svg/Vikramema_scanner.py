@@ -1,4 +1,14 @@
-import datetime
+"""
+Market scanner: Buy (breakout) and Sell (breakdown) setups -> Telegram alert.
+
+BUY  : Open == Low, RSI < 40, latest 5-min candle breaks previous 5-min HIGH,
+       daily EMA5 crossed above EMA13 and EMA20.
+SELL : Open == High, RSI > 65, latest 5-min candle breaks previous 5-min LOW,
+       daily EMA5 crossed below EMA13 and EMA26.
+
+Setup: pip install yfinance pandas requests
+Env  : TG_TOKEN, TG_CHAT_ID
+"""
 import io
 import json
 import os
@@ -7,119 +17,168 @@ import pandas as pd
 import requests
 import yfinance as yf
 
-TG_TOKEN = os.environ.get("TG_TOKEN", "")
-TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "")
-LIST_URL = "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv"
-
-MIN_PCT = 2.0
-MAX_PCT = 3.0
-VOL_MULT = 1.5
-RSI_MIN = 40
-NAMES = {}
-IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+# ---------------- Settings (badalayche asel tar ithe) ----------------
+TOLERANCE = 0.0005      # Open == Low/High madhe 0.05% paryant farak chalto
+RSI_PERIOD = 14
+RSI_BUY_BELOW = 40
+RSI_SELL_ABOVE = 65
+CROSS_LOOKBACK = 3      # EMA cross gelya kiti daily candles madhe jhala asel
+UNIVERSE_URL = "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv"
+LOCAL_LIST = "nifty500.csv"   # fallback: 'Symbol' column asleli file
+# ----------------------------------------------------------------------
 
 
 def get_symbols():
-    r = requests.get(LIST_URL, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
-    r.raise_for_status()
-    df = pd.read_csv(io.StringIO(r.text))
-    global NAMES
-    NAMES = {str(a).strip(): str(b).strip() for a, b in zip(df["Symbol"], df["Company Name"])}
-    return [s.strip() + ".NS" for s in df["Symbol"]]
+    try:
+        r = requests.get(UNIVERSE_URL, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+        r.raise_for_status()
+        df = pd.read_csv(io.StringIO(r.text))
+    except Exception:
+        df = pd.read_csv(LOCAL_LIST)
+    return [s.strip() + ".NS" for s in df["Symbol"].dropna()]
 
 
-def check(df):
-    df = df.dropna()
-    if len(df) < 60:
+def rsi(close, n=RSI_PERIOD):
+    d = close.diff()
+    up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+    dn = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+    return 100 - 100 / (1 + up / dn)
+
+
+def ema(s, n):
+    return s.ewm(span=n, adjust=False).mean()
+
+
+def crossed_above(fast, *slows):
+    """fast ne sarva slows chya var cross kela (gelya CROSS_LOOKBACK candles madhe)."""
+    now_ok = all(fast.iloc[-1] > s.iloc[-1] for s in slows)
+    was_below = any(
+        fast.iloc[-i - 1] <= s.iloc[-i - 1]
+        for s in slows
+        for i in range(1, CROSS_LOOKBACK + 1)
+    )
+    return now_ok and was_below
+
+
+def crossed_below(fast, *slows):
+    now_ok = all(fast.iloc[-1] < s.iloc[-1] for s in slows)
+    was_above = any(
+        fast.iloc[-i - 1] >= s.iloc[-i - 1]
+        for s in slows
+        for i in range(1, CROSS_LOOKBACK + 1)
+    )
+    return now_ok and was_above
+
+
+def check(sym, daily, intra):
+    if len(daily) < 40 or len(intra) < 3:
         return None
-    c = df["Close"]
-    v = df["Volume"]
 
-    e5 = c.ewm(span=5, adjust=False).mean()
-    e13 = c.ewm(span=13, adjust=False).mean()
-    e26 = c.ewm(span=26, adjust=False).mean()
+    close = daily["Close"]
+    e5, e13, e20, e26 = ema(close, 5), ema(close, 13), ema(close, 20), ema(close, 26)
+    r = rsi(close).iloc[-1]
 
-    macd = c.ewm(span=12, adjust=False).mean() - e26
+    today = daily.iloc[-1]
+    o, h, l = today["Open"], today["High"], today["Low"]
 
-    d = c.diff()
-    gain = d.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
-    loss = (-d.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
-    rsi = 100 - 100 / (1 + gain / loss)
+    last, prev = intra.iloc[-1], intra.iloc[-2]
 
-    pct = (c.iloc[-1] / c.iloc[-2] - 1) * 100
-    green = c.iloc[-1] > df["Open"].iloc[-1]
-    above_now = e5.iloc[-1] > e13.iloc[-1] and e5.iloc[-1] > e26.iloc[-1]
-    above_prev = e5.iloc[-2] > e13.iloc[-2] and e5.iloc[-2] > e26.iloc[-2]
-    avg_vol = v.iloc[-21:-1].mean()
-    vol_ratio = v.iloc[-1] / avg_vol if avg_vol > 0 else 0
-
+    # BUY
     if (
-        MIN_PCT <= pct <= MAX_PCT
-        and green
-        and above_now
-        and not above_prev
-        and macd.iloc[-1] > 0
-        and rsi.iloc[-1] > RSI_MIN
-        and vol_ratio >= VOL_MULT
+        abs(o - l) / o <= TOLERANCE
+        and r < RSI_BUY_BELOW
+        and last["Close"] > prev["High"]
+        and crossed_above(e5, e13, e20)
     ):
-        return (
-            round(float(c.iloc[-1]), 2), round(float(pct), 2), round(float(vol_ratio), 1),
-            round(float(rsi.iloc[-1]), 1), round(float(macd.iloc[-1]), 2),
-        )
+        return "BUY", r, last["Close"]
+
+    # SELL
+    if (
+        abs(o - h) / o <= TOLERANCE
+        and r > RSI_SELL_ABOVE
+        and last["Close"] < prev["Low"]
+        and crossed_below(e5, e13, e26)
+    ):
+        return "SELL", r, last["Close"]
+
     return None
 
 
-def send_telegram(text):
-    if not TG_TOKEN or not TG_CHAT_ID:
-        print(text)
+def send(msg):
+    token, chat = os.environ.get("TG_TOKEN"), os.environ.get("TG_CHAT_ID")
+    if not token or not chat:
+        print(msg)
         return
-    url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
-    requests.post(url, data={"chat_id": TG_CHAT_ID, "text": text}, timeout=30)
+    requests.post(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        data={"chat_id": chat, "text": msg},
+        timeout=20,
+    )
+
+
+SENT_FILE = "sent_today.json"   # same signal parat parat janar nahi
+
+
+def load_sent():
+    today = pd.Timestamp.now(tz="Asia/Kolkata").strftime("%Y-%m-%d")
+    try:
+        with open(SENT_FILE) as f:
+            d = json.load(f)
+        if d.get("date") == today:
+            return today, set(d.get("keys", []))
+    except Exception:
+        pass
+    return today, set()
+
+
+def save_sent(today, keys):
+    with open(SENT_FILE, "w") as f:
+        json.dump({"date": today, "keys": sorted(keys)}, f)
 
 
 def main():
+    now = pd.Timestamp.now(tz="Asia/Kolkata")
+    # fakt market vel (9:20 - 15:30) madhe chalva
+    if now.hour * 60 + now.minute < 9 * 60 + 20 or now.hour * 60 + now.minute > 15 * 60 + 30:
+        print("Market vel nahi, skip.")
+        return
+
+    today, sent = load_sent()
     symbols = get_symbols()
-    data = yf.download(
-        symbols, period="6mo", interval="1d",
-        group_by="ticker", auto_adjust=False,
-        progress=False, threads=True,
-    )
-    stocks = []
-    for s in symbols:
+    daily_all = yf.download(symbols, period="6mo", interval="1d",
+                            group_by="ticker", threads=True, progress=False)
+    intra_all = yf.download(symbols, period="2d", interval="5m",
+                            group_by="ticker", threads=True, progress=False)
+
+    hits = []
+    for sym in symbols:
         try:
-            res = check(data[s])
+            daily = daily_all[sym].dropna()
+            intra = intra_all[sym].dropna()
+            # fakt aajchya 5-min candles
+            intra = intra[intra.index.date == intra.index[-1].date()]
+            # ajun chalu asleli (purna na jhalelya) 5-min candle kaadhun taka
+            last_start = intra.index[-1]
+            if last_start + pd.Timedelta(minutes=5) > now:
+                intra = intra.iloc[:-1]
+            res = check(sym, daily, intra)
             if res:
-                price, pct, vr, rsi_v, macd_v = res
-                sym = s.replace(".NS", "")
-                stocks.append({
-                    "symbol": sym, "name": NAMES.get(sym, sym),
-                    "price": price, "pct": pct, "vol": vr,
-                    "rsi": rsi_v, "macd": macd_v,
-                })
+                side, r, price = res
+                key = f"{side}:{sym}"
+                if key in sent:
+                    continue
+                sent.add(key)
+                hits.append(f"{side}  {sym.replace('.NS', '')}  price {price:.2f}  RSI {r:.1f}")
         except Exception:
             continue
 
-    now = datetime.datetime.now(IST)
-    record = {"date": now.strftime("%Y-%m-%d"), "time": now.strftime("%H:%M"), "stocks": stocks}
-    try:
-        with open("signals.json", encoding="utf-8") as f:
-            history = json.load(f)
-    except Exception:
-        history = []
-    history = [h for h in history if h.get("date") != record["date"]]
-    history.append(record)
-    history = history[-60:]
-    with open("signals.json", "w", encoding="utf-8") as f:
-        json.dump(history, f, ensure_ascii=False, indent=1)
-
-    if stocks:
-        lines = [f"{x['symbol']}  ₹{x['price']}  (+{x['pct']}%, vol {x['vol']}x)" for x in stocks]
-        msg = "Signal (Nifty 500):\n\n" + "\n".join(lines)
+    save_sent(today, sent)
+    if hits:
+        send("Live signals (" + now.strftime("%H:%M") + "):\n" + "\n".join(hits))
     else:
-        msg = "आज एकही स्टॉकमध्ये सिग्नल नाही."
-    send_telegram(msg)
+        print("Navin signal nahi.")
 
 
 if __name__ == "__main__":
     main()
-    
+        
